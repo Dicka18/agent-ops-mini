@@ -1,0 +1,40 @@
+"""Tool-call tracing: per-tool summary math over trace records.
+
+A trace record is ``{"kind": "trace", "tool": ..., "duration_ms": N,
+"status": "ok"|"error", "session": ...}``.
+"""
+
+
+def summarise(records, days=None) -> dict:
+    """Per-tool counts, avg/max duration and error counts.
+
+    ``slowest_tool`` is the tool with the highest average duration
+    (None when there are no trace records).
+    """
+    from . import store as store_mod
+
+    traces = [r for r in records if r.get("kind") == "trace"]
+    traces = store_mod.recent(traces, days)
+    tools = {}
+    for r in traces:
+        entry = tools.setdefault(r.get("tool", ""), {
+            "calls": 0, "avg_duration_ms": 0.0, "max_duration_ms": 0,
+            "errors": 0, "_total_ms": 0,
+        })
+        entry["calls"] += 1
+        entry["_total_ms"] += int(r.get("duration_ms", 0))
+        entry["max_duration_ms"] = max(
+            entry["max_duration_ms"], int(r.get("duration_ms", 0)))
+        if r.get("status") == "error":
+            entry["errors"] += 1
+    slowest = None
+    for tool, entry in tools.items():
+        entry["avg_duration_ms"] = round(entry["_total_ms"] / entry["calls"], 2)
+        del entry["_total_ms"]
+        if slowest is None or entry["avg_duration_ms"] > tools[slowest]["avg_duration_ms"]:
+            slowest = tool
+    return {
+        "total_calls": len(traces),
+        "tools": tools,
+        "slowest_tool": slowest,
+    }

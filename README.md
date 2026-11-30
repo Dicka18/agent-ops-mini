@@ -1,0 +1,55 @@
+# agent-ops-mini
+
+Tiny observability toolkit for coding agents: LLM cost tracking, prompt versioning, and tool-call tracing. No server, no API key, no GPU, no dependencies.
+
+Built by [Xylos Labs](https://github.com/Xylos-Labs) as an open-source, reproducible project. The store is one JSONL file, one record per line, so you can read it, grep it, and back it up like any other file.
+
+## Quick start
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+
+# Track what a model call cost
+python -m agent_ops cost log --model gpt-4o-mini --input-tokens 1200 --output-tokens 300
+python -m agent_ops cost summary --days 7
+
+# Version a prompt, then change it and compare
+python -m agent_ops prompts save --name greeting --text "Hello, how can I help?"
+python -m agent_ops prompts save --name greeting --text "Hello! How can I help today?"
+python -m agent_ops prompts diff --name greeting --from 1 --to 2
+python -m agent_ops prompts rollback --name greeting --version 1
+
+# Trace tool calls and find the slow ones
+python -m agent_ops traces log --tool search --duration-ms 350 --status ok
+python -m agent_ops traces log --tool build --duration-ms 4200 --status error
+python -m agent_ops traces list --slow 1000
+python -m agent_ops traces summary
+```
+
+## How it works
+
+**Store.** Default `~/.agent-ops/ops.jsonl`. Override with `--store PATH` or `AGENT_OPS_STORE`. Each record has `id`, `timestamp`, `kind` (`cost`, `prompt` or `trace`), plus the fields for that kind.
+
+**Cost.** Cost is computed from a small built-in per-1M-token price table for common models (gpt-4o, gpt-4o-mini, claude-sonnet-4, claude-haiku, gemini-2.5-flash). Prices are a snapshot of public list prices and are approximate. An unknown model costs 0.00 and is flagged `price_unknown: true`; pass `--price-in` / `--price-out` (USD per 1M tokens) to override for one call.
+
+**Prompts.** Versions auto-increment per name. `show` prints the latest version by default; `diff` is a plain unified diff; `rollback` saves a new version whose text copies the old one, so history is never rewritten.
+
+**Traces.** `list` shows newest first; `--slow MS` keeps only calls slower than MS. `summary` reports per-tool call counts, average and max duration, and error counts, and names the slowest tool (highest average duration).
+
+## Project layout
+
+```
+src/agent_ops/   package: store (JSONL), cost (prices), prompts (versions), traces, CLI
+tests/           pytest: cost, prompts, traces, CLI subprocess
+```
+
+## Contributors
+
+Thanks to everyone who has contributed!
+
+Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+Code: MIT (see [LICENSE](LICENSE)).

@@ -1,0 +1,302 @@
+"""CLI: cost / prompts / traces.
+
+Usage:
+  python -m agent_ops cost log --model gpt-4o --input-tokens 1000 --output-tokens 200
+  python -m agent_ops cost summary --days 7
+  python -m agent_ops prompts save --name greeting --text "Hello!"
+  python -m agent_ops prompts show --name greeting
+  python -m agent_ops prompts diff --name greeting --from 1 --to 2
+  python -m agent_ops traces log --tool search --duration-ms 350 --status ok
+  python -m agent_ops traces summary
+
+Store: one JSONL file, default ~/.agent-ops/ops.jsonl.
+Override with --store PATH or AGENT_OPS_STORE.
+"""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import __version__, cost as cost_mod, prompts as prompts_mod
+from . import store as store_mod
+from . import traces as traces_mod
+
+DEFAULT_STORE = Path.home() / ".agent-ops" / "ops.jsonl"
+
+
+def _store_path(args) -> Path:
+    env = os.environ.get("AGENT_OPS_STORE", "").strip()
+    if getattr(args, "store", None):
+        return Path(args.store)
+    if env:
+        return Path(env)
+    return DEFAULT_STORE
+
+
+def _print_json(obj) -> None:
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def _error(msg: str) -> int:
+    print(f"error: {msg}", file=sys.stderr)
+    return 2
+
+
+# ---------------------------------------------------------------- cost
+
+def cmd_cost_log(args) -> int:
+    if args.input_tokens < 0 or args.output_tokens < 0:
+        return _error("token counts must be >= 0")
+    cost, price_in, price_out, known = cost_mod.compute_cost(
+        args.model, args.input_tokens, args.output_tokens,
+        price_in=args.price_in, price_out=args.price_out,
+    )
+    record = store_mod.append_record(
+        _store_path(args), "cost",
+        model=args.model,
+        session=args.session or "default",
+        input_tokens=args.input_tokens,
+        output_tokens=args.output_tokens,
+        price_in=price_in,
+        price_out=price_out,
+        cost=cost,
+        price_unknown=not known,
+    )
+    _print_json(record)
+    if not known:
+        print(f"note: no price for model {args.model!r}; cost recorded as 0.00 "
+              f"(use --price-in/--price-out to override)", file=sys.stderr)
+    return 0
+
+
+def cmd_cost_summary(args) -> int:
+    records = store_mod.load_all(_store_path(args))
+    _print_json(cost_mod.summarise(
+        records, days=args.days, model=args.model, session=args.session))
+    return 0
+
+
+# ---------------------------------------------------------------- prompts
+
+def _prompt_text(args) -> str:
+    """Resolve the prompt text from --text, --file or --stdin."""
+    if args.text is not None:
+        return args.text
+    if args.file is not None:
+        try:
+            return Path(args.file).read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"error: cannot read {args.file}: {exc}", file=sys.stderr)
+            raise SystemExit(2)
+    return sys.stdin.read()
+
+
+def cmd_prompts_save(args) -> int:
+    given = [args.text is not None, args.file is not None, args.stdin]
+    if sum(given) != 1:
+        return _error("give the prompt text with exactly one of "
+                      "--text, --file, --stdin")
+    try:
+        text = _prompt_text(args)
+    except SystemExit as exc:
+        return int(exc.code or 2)
+    text = text or ""
+    if not text.strip():
+        return _error("prompt text must not be empty")
+    store_path = _store_path(args)
+    records = store_mod.load_all(store_path)
+    version = prompts_mod.next_version(records, args.name)
+    record = store_mod.append_record(
+        store_path, "prompt",
+        name=args.name, version=version, text=text,
+        tag=args.tag, session=args.session or "default",
+    )
+    _print_json(record)
+    return 0
+
+
+def cmd_prompts_list(args) -> int:
+    records = store_mod.load_all(_store_path(args))
+    _print_json(prompts_mod.list_names(records, name=args.name))
+    return 0
+
+
+def cmd_prompts_show(args) -> int:
+    records = store_mod.load_all(_store_path(args))
+    if args.version is not None:
+        record = prompts_mod.get_version(records, args.name, args.version)
+        if record is None:
+            return _error(f"no version {args.version} of prompt {args.name!r}")
+    else:
+        record = prompts_mod.latest(records, args.name)
+        if record is None:
+            return _error(f"no prompt named {args.name!r}")
+    print(record["text"])
+    return 0
+
+
+def cmd_prompts_diff(args) -> int:
+    records = store_mod.load_all(_store_path(args))
+    old = prompts_mod.get_version(records, args.name, args.from_version)
+    if old is None:
+        return _error(f"no version {args.from_version} of prompt {args.name!r}")
+    new = prompts_mod.get_version(records, args.name, args.to_version)
+    if new is None:
+        return _error(f"no version {args.to_version} of prompt {args.name!r}")
+    diff = prompts_mod.diff_text(
+        old["text"], new["text"], args.name, args.from_version, args.to_version)
+    if diff:
+        print(diff, end="")
+    else:
+        print(f"(no differences between v{args.from_version} and v{args.to_version})")
+    return 0
+
+
+def cmd_prompts_rollback(args) -> int:
+    store_path = _store_path(args)
+    records = store_mod.load_all(store_path)
+    old = prompts_mod.get_version(records, args.name, args.version)
+    if old is None:
+        return _error(f"no version {args.version} of prompt {args.name!r}")
+    version = prompts_mod.next_version(records, args.name)
+    record = store_mod.append_record(
+        store_path, "prompt",
+        name=args.name, version=version, text=old["text"],
+        tag=old.get("tag"), session=old.get("session", "default"),
+        rolled_back_from=args.version,
+    )
+    _print_json(record)
+    return 0
+
+
+# ---------------------------------------------------------------- traces
+
+def cmd_traces_log(args) -> int:
+    if args.duration_ms < 0:
+        return _error("--duration-ms must be >= 0")
+    record = store_mod.append_record(
+        _store_path(args), "trace",
+        tool=args.tool,
+        duration_ms=args.duration_ms,
+        status=args.status,
+        session=args.session or "default",
+    )
+    _print_json(record)
+    return 0
+
+
+def cmd_traces_list(args) -> int:
+    records = [r for r in store_mod.load_all(_store_path(args))
+               if r.get("kind") == "trace"]
+    if args.tool:
+        records = [r for r in records if r.get("tool") == args.tool]
+    if args.slow is not None:
+        records = [r for r in records if int(r.get("duration_ms", 0)) > args.slow]
+    _print_json(records[::-1])
+    return 0
+
+
+def cmd_traces_summary(args) -> int:
+    records = store_mod.load_all(_store_path(args))
+    _print_json(traces_mod.summarise(records, days=args.days))
+    return 0
+
+
+# ---------------------------------------------------------------- parser
+
+def _add_days(parser) -> None:
+    parser.add_argument("--days", type=int, default=None,
+                        help="Only include records from the last N days")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="agent-ops",
+        description="Tiny observability toolkit for coding agents: "
+                    "cost, prompts, traces.",
+    )
+    parser.add_argument("--store", default=None,
+                        help="Path to the JSONL store (default ~/.agent-ops/ops.jsonl)")
+    parser.add_argument("--version", action="version",
+                        version=f"agent-ops {__version__}")
+    groups = parser.add_subparsers(dest="group", required=True)
+
+    # cost
+    cost_p = groups.add_parser("cost", help="Track LLM token usage and cost.")
+    cost_sub = cost_p.add_subparsers(dest="command", required=True)
+    p = cost_sub.add_parser("log", help="Record one LLM call.")
+    p.add_argument("--model", required=True)
+    p.add_argument("--input-tokens", type=int, required=True)
+    p.add_argument("--output-tokens", type=int, required=True)
+    p.add_argument("--session", default="default")
+    p.add_argument("--price-in", type=float, default=None,
+                   help="Override input price per 1M tokens (USD)")
+    p.add_argument("--price-out", type=float, default=None,
+                   help="Override output price per 1M tokens (USD)")
+    p.set_defaults(func=cmd_cost_log)
+    p = cost_sub.add_parser("summary", help="Totals by model.")
+    _add_days(p)
+    p.add_argument("--model", default=None)
+    p.add_argument("--session", default=None)
+    p.set_defaults(func=cmd_cost_summary)
+
+    # prompts
+    pr_p = groups.add_parser("prompts", help="Version prompts.")
+    pr_sub = pr_p.add_subparsers(dest="command", required=True)
+    p = pr_sub.add_parser("save", help="Save a new prompt version.")
+    p.add_argument("--name", required=True)
+    p.add_argument("--text", default=None)
+    p.add_argument("--file", default=None, help="Read the text from a file")
+    p.add_argument("--stdin", action="store_true",
+                   help="Read the text from stdin")
+    p.add_argument("--tag", default=None)
+    p.add_argument("--session", default="default")
+    p.set_defaults(func=cmd_prompts_save)
+    p = pr_sub.add_parser("list", help="List prompt names and latest versions.")
+    p.add_argument("--name", default=None)
+    p.set_defaults(func=cmd_prompts_list)
+    p = pr_sub.add_parser("show", help="Print a prompt version's text.")
+    p.add_argument("--name", required=True)
+    p.add_argument("--version", type=int, default=None)
+    p.set_defaults(func=cmd_prompts_show)
+    p = pr_sub.add_parser("diff", help="Diff two versions of a prompt.")
+    p.add_argument("--name", required=True)
+    p.add_argument("--from", dest="from_version", type=int, required=True)
+    p.add_argument("--to", dest="to_version", type=int, required=True)
+    p.set_defaults(func=cmd_prompts_diff)
+    p = pr_sub.add_parser("rollback",
+                          help="Save a new version copying an old version.")
+    p.add_argument("--name", required=True)
+    p.add_argument("--version", type=int, required=True)
+    p.set_defaults(func=cmd_prompts_rollback)
+
+    # traces
+    tr_p = groups.add_parser("traces", help="Trace tool calls.")
+    tr_sub = tr_p.add_subparsers(dest="command", required=True)
+    p = tr_sub.add_parser("log", help="Record one tool call.")
+    p.add_argument("--tool", required=True)
+    p.add_argument("--duration-ms", type=int, required=True)
+    p.add_argument("--status", choices=["ok", "error"], default="ok")
+    p.add_argument("--session", default="default")
+    p.set_defaults(func=cmd_traces_log)
+    p = tr_sub.add_parser("list", help="List tool calls, newest first.")
+    p.add_argument("--tool", default=None)
+    p.add_argument("--slow", type=int, default=None,
+                   help="Only calls slower than this many ms")
+    p.set_defaults(func=cmd_traces_list)
+    p = tr_sub.add_parser("summary", help="Per-tool counts and durations.")
+    _add_days(p)
+    p.set_defaults(func=cmd_traces_summary)
+
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
