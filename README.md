@@ -50,6 +50,8 @@ tests/           pytest: cost, prompts, traces, CLI subprocess
 
 Thanks to everyone who has contributed!
 
+[![Contributors](https://contrib.rocks/image?repo=Xylos-Labs/agent-ops-mini)](https://github.com/Xylos-Labs/agent-ops-mini/graphs/contributors)
+
 Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
