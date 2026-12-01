@@ -1,5 +1,11 @@
 # agent-ops-mini
 
+[![CI](https://github.com/Xylos-Labs/agent-ops-mini/actions/workflows/ci.yml/badge.svg)](https://github.com/Xylos-Labs/agent-ops-mini/actions/workflows/ci.yml)
+[![GitHub stars](https://img.shields.io/github/stars/Xylos-Labs/agent-ops-mini?style=flat)](https://github.com/Xylos-Labs/agent-ops-mini/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/Xylos-Labs/agent-ops-mini?style=flat)](https://github.com/Xylos-Labs/agent-ops-mini/network/members)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+
 Tiny observability toolkit for coding agents: LLM cost tracking, prompt versioning, and tool-call tracing. No server, no API key, no GPU, no dependencies.
 
 Built by [Xylos Labs](https://github.com/Xylos-Labs) as an open-source, reproducible project. The store is one JSONL file, one record per line, so you can read it, grep it, and back it up like any other file.
